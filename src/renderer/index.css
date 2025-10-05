@@ -1,0 +1,57 @@
+/* Main Layout */
+.main-layout {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.main-content {
+  flex: 1;
+  margin-left: 350px; /* Sidebar width */
+  margin-top: 50px; /* Navbar height */
+  overflow-y: auto;
+  background-color: #f5f5f5;
+  min-height: calc(100vh - 50px);
+}
+
+/* Auth Pages Layout */
+.auth-page {
+  height: 100vh;
+  width: 100vw;
+  background-image: url('/background-image.jpg'); /* Keep the background image */
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  position: relative;
+}
+
+.auth-page::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.3);
+  z-index: 1;
+}
+
+.auth-container {
+  position: relative;
+  z-index: 2;
+}
+
+/* Sidebar header */
+#root .sidebar .sidebar-header{
+ height:50px;
+}
+
+/* Sidebar header */
+#root .sidebar .sidebar-header{
+ padding-left:8px;
+ padding-right:0px;
+ padding-top:0px;
+ padding-bottom:0px;
+ display:flex;
+}
+

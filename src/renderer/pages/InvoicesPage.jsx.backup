@@ -1,0 +1,718 @@
+import React, { useState, useEffect } from 'react';
+import { FaFileInvoiceDollar, FaPlus, FaEye, FaTrash, FaMoneyBillWave, FaEdit, FaSearch, FaFilter, FaCalendarAlt, FaTh, FaList, FaComments } from 'react-icons/fa';
+import { toast } from 'react-toastify';
+import AddInvoiceModal from '../components/AddInvoiceModal';
+import PaymentsModal from '../components/PaymentsModal';
+import InvoiceDetailsModal from '../components/InvoiceDetailsModal';
+import MessageTemplateModal from '../components/MessageTemplateModal';
+import invoiceService from '../services/invoiceService';
+import customerService from '../services/customerService';
+import paymentService from '../services/paymentService';
+import { messageTemplateService } from '../services/database';
+
+const InvoicesPage = () => {
+  const [invoices, setInvoices] = useState([]);
+  const [filteredInvoices, setFilteredInvoices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isPaymentsModalOpen, setIsPaymentsModalOpen] = useState(false);
+  const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
+  const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
+  const [selectedInvoice, setSelectedInvoice] = useState(null);
+  const [selectedInvoicePayments, setSelectedInvoicePayments] = useState([]);
+  
+  // Filter and search states
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [viewMode, setViewMode] = useState('table'); // 'table' or 'cards'
+  const [sortBy, setSortBy] = useState('created_at');
+  const [sortOrder, setSortOrder] = useState('desc');
+
+  useEffect(() => {
+    loadInvoices();
+  }, []);
+
+  // Filter and search effect
+  useEffect(() => {
+    let filtered = [...invoices];
+
+    // Search by customer name or invoice ID
+    if (searchTerm) {
+      filtered = filtered.filter(invoice => 
+        invoice.customer_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        invoice.id.toString().includes(searchTerm)
+      );
+    }
+
+    // Filter by status
+    if (statusFilter !== 'All') {
+      filtered = filtered.filter(invoice => invoice.status === statusFilter);
+    }
+
+    // Filter by date range
+    if (startDate) {
+      filtered = filtered.filter(invoice => 
+        new Date(invoice.created_at) >= new Date(startDate)
+      );
+    }
+    if (endDate) {
+      filtered = filtered.filter(invoice => 
+        new Date(invoice.created_at) <= new Date(endDate + 'T23:59:59')
+      );
+    }
+
+    // Sort invoices
+    filtered.sort((a, b) => {
+      let aValue = a[sortBy];
+      let bValue = b[sortBy];
+      
+      if (sortBy === 'created_at' || sortBy === 'due_date') {
+        aValue = new Date(aValue);
+        bValue = new Date(bValue);
+      } else if (sortBy === 'total') {
+        aValue = parseFloat(aValue);
+        bValue = parseFloat(bValue);
+      }
+      
+      if (sortOrder === 'asc') {
+        return aValue > bValue ? 1 : -1;
+      } else {
+        return aValue < bValue ? 1 : -1;
+      }
+    });
+
+    setFilteredInvoices(filtered);
+  }, [invoices, searchTerm, statusFilter, startDate, endDate, sortBy, sortOrder]);
+
+  const loadInvoices = async () => {
+    try {
+      setLoading(true);
+      const data = await invoiceService.getAll();
+      setInvoices(data);
+    } catch (error) {
+      console.error('Error loading invoices:', error);
+      toast.error('Failed to load invoices.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const generateInvoiceMessage = async (invoiceData, customer) => {
+    try {
+      // Get the default template
+      const template = await messageTemplateService.getDefault();
+      
+      if (template) {
+        // Use template-based message generation
+        let message = template.header || '';
+        
+        // Replace user placeholders
+        message = message.replace(/{user\.name}/g, customer.name || invoiceData.customer_name);
+        message = message.replace(/{user\.phone}/g, customer.phone || invoiceData.customer_phone);
+        message = message.replace(/{user\.email}/g, customer.email || invoiceData.customer_email);
+        
+        // Add invoice details section
+        message += `\n\nInvoice #${invoiceData.id}`;
+        message += `\nStatus: ${invoiceData.status}`;
+        if (invoiceData.due_date) {
+          message += `\nDue Date: ${new Date(invoiceData.due_date).toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' })}`;
+        }
+        
+        // Add services section
+        const services = typeof invoiceData.services === 'string' ? JSON.parse(invoiceData.services) : invoiceData.services;
+        message += '\n\nServices:\n';
+        
+        services.forEach((item, index) => {
+          const unitText = item.unit ? `/${item.unit}` : '';
+          let itemTotal = item.price * item.quantity;
+          
+          message += `${index + 1}. ${item.name} (x${item.quantity}) @ ₹${item.price.toFixed(2)}${unitText}: ₹${itemTotal.toFixed(2)}\n`;
+          
+          // Add dynamic field values if present
+          if (item.dynamic_field_values && Object.keys(item.dynamic_field_values).length > 0) {
+            const dynamicDetails = Object.entries(item.dynamic_field_values)
+              .map(([key, value]) => `   • ${key}: ${value}`)
+              .join('\n');
+            if (dynamicDetails) {
+              message += `${dynamicDetails}\n`;
+            }
+            
+            // Check if any dynamic fields added to the price
+            let dynamicTotal = 0;
+            if (item.dynamic_fields) {
+              item.dynamic_fields.forEach(field => {
+                if (field.add_to_total && field.type === 'number' && item.dynamic_field_values[field.name]) {
+                  const fieldValue = parseFloat(item.dynamic_field_values[field.name]) || 0;
+                  dynamicTotal += fieldValue * item.quantity;
+                }
+              });
+            }
+            
+            if (dynamicTotal > 0) {
+              message += `   + Additional charges: ₹${dynamicTotal.toFixed(2)}\n`;
+              message += `   = Total for this item: ₹${(itemTotal + dynamicTotal).toFixed(2)}\n`;
+            }
+          }
+        });
+        
+        // Add totals
+        message += `\n─────────────────────────`;
+        message += `\nSubtotal: ₹${invoiceData.subtotal.toFixed(2)}`;
+        
+        const extraCharges = typeof invoiceData.extra_charges === 'string' ? JSON.parse(invoiceData.extra_charges) : invoiceData.extra_charges;
+        if (extraCharges && extraCharges.length > 0) {
+          message += "\n\nExtra Charges:\n";
+          extraCharges.forEach((charge, index) => {
+            message += `${index + 1}. ${charge.name}: ₹${parseFloat(charge.amount).toFixed(2)}\n`;
+          });
+        }
+        
+        message += `\n─────────────────────────`;
+        message += `\n*Total Amount: ₹${invoiceData.total.toFixed(2)}*`;
+        
+        // Add footer
+        if (template.footer) {
+          message += '\n\n' + template.footer;
+        }
+        
+        return message;
+      }
+    } catch (error) {
+      console.error('Error generating message from template:', error);
+    }
+    
+    // Fallback to original message generation if template fails
+    return generateFallbackInvoiceMessage(invoiceData, customer);
+  };
+
+  const generateFallbackInvoiceMessage = (invoiceData, customer) => {
+    // Generate invoice message with proper formatting
+    let template = `Hello ${customer.name},
+
+Here is your invoice #${invoiceData.id} for the following services:
+
+`;
+
+    const services = typeof invoiceData.services === 'string' ? JSON.parse(invoiceData.services) : invoiceData.services;
+    
+    services.forEach((item, index) => {
+      const unitText = item.unit ? `/${item.unit}` : '';
+      let itemTotal = item.price * item.quantity;
+      
+      template += `${index + 1}. ${item.name} (x${item.quantity}) @ ₹${item.price.toFixed(2)}${unitText}: ₹${itemTotal.toFixed(2)}
+`;
+      
+      // Add dynamic field values if present
+      if (item.dynamic_field_values && Object.keys(item.dynamic_field_values).length > 0) {
+        const dynamicDetails = Object.entries(item.dynamic_field_values)
+          .map(([key, value]) => `   • ${key}: ${value}`)
+          .join('\n');
+        if (dynamicDetails) {
+          template += `${dynamicDetails}
+`;
+        }
+        
+        // Check if any dynamic fields added to the price
+        let dynamicTotal = 0;
+        if (item.dynamic_fields) {
+          item.dynamic_fields.forEach(field => {
+            if (field.add_to_total && field.type === 'number' && item.dynamic_field_values[field.name]) {
+              const fieldValue = parseFloat(item.dynamic_field_values[field.name]) || 0;
+              dynamicTotal += fieldValue * item.quantity;
+            }
+          });
+        }
+        
+        if (dynamicTotal > 0) {
+          template += `   + Additional charges: ₹${dynamicTotal.toFixed(2)}
+   = Total for this item: ₹${(itemTotal + dynamicTotal).toFixed(2)}
+`;
+        }
+      }
+    });
+
+    template += `
+─────────────────────────
+Subtotal: ₹${invoiceData.subtotal.toFixed(2)}
+`;
+
+    const extraCharges = typeof invoiceData.extra_charges === 'string' ? JSON.parse(invoiceData.extra_charges) : invoiceData.extra_charges;
+    if (extraCharges && extraCharges.length > 0) {
+      template += "\nExtra Charges:\n";
+      extraCharges.forEach((charge, index) => {
+        template += `${index + 1}. ${charge.name}: ₹${parseFloat(charge.amount).toFixed(2)}
+`;
+      });
+    }
+
+    template += `
+─────────────────────────
+*Total Amount: ₹${invoiceData.total.toFixed(2)}*
+`;
+
+    if (invoiceData.due_date) {
+      template += `
+📅 Payment Due By: ${new Date(invoiceData.due_date).toLocaleDateString('en-IN', { year: 'numeric', month: 'long', day: 'numeric' })}
+`;
+    }
+
+    template += `
+Thank you for your business!`;
+
+    return template;
+  };
+
+  const handleSaveInvoice = async (invoiceData) => {
+    try {
+      let savedInvoice;
+      
+      // Get customer data to store with invoice
+      const customer = await customerService.getById(invoiceData.customer_id);
+      const invoiceWithCustomerData = {
+        ...invoiceData,
+        customer_name: customer.name,
+        customer_phone: customer.phone,
+        customer_email: customer.email
+      };
+      
+      if (invoiceData.id) {
+        await invoiceService.update(invoiceData.id, invoiceWithCustomerData);
+        savedInvoice = await invoiceService.getById(invoiceData.id);
+        toast.success('Invoice updated successfully');
+      } else {
+        const newInvoice = await invoiceService.create(invoiceWithCustomerData);
+        savedInvoice = await invoiceService.getById(newInvoice.id);
+        toast.success('Invoice created successfully');
+      }
+      
+      loadInvoices();
+      
+      // Send invoice via WhatsApp
+      if (window.confirm('Do you want to send this invoice via WhatsApp now?')) {
+        try {
+          const message = await generateInvoiceMessage(savedInvoice, customer);
+          
+          await window.electron.ipcRenderer.invoke('send-whatsapp-message', {
+            number: customer.phone,
+            message: message,
+          });
+
+          // Mark as sent
+          const updatedInvoice = { 
+            ...savedInvoice, 
+            services: JSON.parse(savedInvoice.services), 
+            extra_charges: JSON.parse(savedInvoice.extra_charges), 
+            sent_on_whatsapp: 1 
+          };
+          await invoiceService.update(savedInvoice.id, updatedInvoice);
+          
+          toast.success('Invoice sent via WhatsApp!');
+          loadInvoices();
+
+        } catch (sendError) {
+          console.error('Error sending invoice via WhatsApp:', sendError);
+          toast.error(`Failed to send invoice: ${sendError.message}`);
+        }
+      }
+    } catch (error) {
+      console.error('Error saving invoice:', error);
+      toast.error(`Failed to save invoice: ${error.message}`);
+    }
+  };
+  
+  const handleDeleteInvoice = async (invoiceId) => {
+    if (window.confirm('Are you sure you want to delete this invoice?')) {
+      try {
+        await invoiceService.delete(invoiceId);
+        toast.success('Invoice deleted successfully');
+        loadInvoices();
+      } catch (error) {
+        console.error('Error deleting invoice:', error);
+        toast.error(`Failed to delete invoice: ${error.message}`);
+      }
+    }
+  };
+
+  const openModal = (invoice = null) => {
+    setSelectedInvoice(invoice);
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setSelectedInvoice(null);
+    setIsModalOpen(false);
+  };
+
+  const openPaymentsModal = (invoice) => {
+    setSelectedInvoice(invoice);
+    setIsPaymentsModalOpen(true);
+  };
+
+  const closePaymentsModal = async () => {
+    if (selectedInvoice) {
+      // Recalculate invoice status based on payments
+      try {
+        const payments = await paymentService.getAllByInvoiceId(selectedInvoice.id);
+        const totalPaid = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        const invoiceTotal = selectedInvoice.total;
+        
+        let newStatus = 'Pending';
+        if (totalPaid >= invoiceTotal) {
+          newStatus = 'Paid';
+        } else if (totalPaid > 0) {
+          newStatus = 'Partial';
+        }
+        
+        // Update invoice status if changed
+        if (newStatus !== selectedInvoice.status) {
+          await invoiceService.update(selectedInvoice.id, { 
+            ...selectedInvoice, 
+            status: newStatus,
+            services: JSON.stringify(selectedInvoice.services),
+            extra_charges: JSON.stringify(selectedInvoice.extra_charges)
+          });
+        }
+      } catch (error) {
+        console.error('Error updating invoice status:', error);
+      }
+    }
+    
+    setSelectedInvoice(null);
+    setIsPaymentsModalOpen(false);
+    loadInvoices(); // Refresh invoices to show updated status
+  };
+
+  const openDetailsModal = async (invoice) => {
+    try {
+      const payments = await paymentService.getAllByInvoiceId(invoice.id);
+      setSelectedInvoice(invoice);
+      setSelectedInvoicePayments(payments);
+      setIsDetailsModalOpen(true);
+    } catch (error) {
+      toast.error('Could not load invoice details.');
+      console.error('Error loading invoice details:', error);
+    }
+  };
+
+  const closeDetailsModal = () => {
+    setSelectedInvoice(null);
+    setSelectedInvoicePayments([]);
+    setIsDetailsModalOpen(false);
+  };
+
+  const getStatusBadge = (status) => {
+    switch (status) {
+      case 'Paid':
+        return 'bg-success';
+      case 'Partial':
+        return 'bg-warning';
+      case 'Pending':
+      default:
+        return 'bg-danger';
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="d-flex justify-content-center align-items-center" style={{ minHeight: '400px' }}>
+        <div className="spinner-border text-primary" role="status">
+          <span className="visually-hidden">Loading...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="container-fluid p-4">
+      <div className="d-flex justify-content-between align-items-center mb-4">
+        <div>
+          <h2 className="mb-1 d-flex align-items-center">
+            <FaFileInvoiceDollar className="me-2 text-primary" />
+            Invoices
+            <span className="badge bg-secondary ms-2">{filteredInvoices.length}</span>
+          </h2>
+          <p className="text-muted mb-0">Manage your customer invoices</p>
+        </div>
+        <div>
+          <button className="btn btn-outline-secondary me-2 d-flex align-items-center" onClick={() => setIsTemplateModalOpen(true)}>
+            <FaComments className="me-2" />
+            Message Templates
+          </button>
+          <button className="btn btn-primary d-flex align-items-center" onClick={() => openModal()}>
+            <FaPlus className="me-2" />
+            Create Invoice
+          </button>
+        </div>
+      </div>
+
+      {/* Search and Filter Controls */}
+      <div className="card shadow-sm mb-4">
+        <div className="card-body">
+          <div className="row g-3">
+            <div className="col-md-4">
+              <label className="form-label">
+                <FaSearch className="me-2" />
+                Search
+              </label>
+              <input
+                type="text"
+                className="form-control"
+                placeholder="Search by customer name or invoice ID..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">
+                <FaFilter className="me-2" />
+                Status
+              </label>
+              <select
+                className="form-select"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="All">All Status</option>
+                <option value="Pending">Pending</option>
+                <option value="Partial">Partial</option>
+                <option value="Paid">Paid</option>
+              </select>
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">
+                <FaCalendarAlt className="me-2" />
+                Start Date
+              </label>
+              <input
+                type="date"
+                className="form-control"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">End Date</label>
+              <input
+                type="date"
+                className="form-control"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">View</label>
+              <div className="btn-group w-100" role="group">
+                <button
+                  type="button"
+                  className={`btn ${viewMode === 'table' ? 'btn-primary' : 'btn-outline-primary'}`}
+                  onClick={() => setViewMode('table')}
+                >
+                  <FaList />
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${viewMode === 'cards' ? 'btn-primary' : 'btn-outline-primary'}`}
+                  onClick={() => setViewMode('cards')}
+                >
+                  <FaTh />
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="row mt-3">
+            <div className="col-md-3">
+              <label className="form-label">Sort By</label>
+              <select
+                className="form-select"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+              >
+                <option value="created_at">Date Created</option>
+                <option value="due_date">Due Date</option>
+                <option value="total">Amount</option>
+                <option value="customer_name">Customer Name</option>
+                <option value="status">Status</option>
+              </select>
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Order</label>
+              <select
+                className="form-select"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value)}
+              >
+                <option value="desc">Descending</option>
+                <option value="asc">Ascending</option>
+              </select>
+            </div>
+            <div className="col-md-7 d-flex align-items-end">
+              <button
+                className="btn btn-outline-secondary"
+                onClick={() => {
+                  setSearchTerm('');
+                  setStatusFilter('All');
+                  setStartDate('');
+                  setEndDate('');
+                  setSortBy('created_at');
+                  setSortOrder('desc');
+                }}
+              >
+                Clear Filters
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {filteredInvoices.length === 0 ? (
+        <div className="text-center py-5">
+          <FaFileInvoiceDollar size={64} className="text-muted mb-3" />
+          <h4 className="text-muted">
+            {invoices.length === 0 ? 'No invoices yet' : 'No invoices match your filters'}
+          </h4>
+          <p className="text-muted mb-4">
+            {invoices.length === 0 
+              ? 'Create your first invoice to get started' 
+              : 'Try adjusting your search criteria'
+            }
+          </p>
+          {invoices.length === 0 && (
+            <button className="btn btn-primary" onClick={() => openModal()}>
+              <FaPlus className="me-2" />
+              Create Your First Invoice
+            </button>
+          )}
+        </div>
+      ) : viewMode === 'table' ? (
+        // Table View
+        <div className="card shadow-sm">
+          <div className="card-body p-0">
+            <div className="table-responsive">
+              <table className="table table-hover mb-0">
+                <thead className="table-light">
+                  <tr>
+                    <th className="px-4 py-3">Invoice #</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Total</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Created</th>
+                    <th className="px-4 py-3">Due Date</th>
+                    <th className="px-4 py-3 text-center">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredInvoices.map((invoice) => (
+                    <tr key={invoice.id}>
+                      <td className="px-4 py-3">
+                        <strong>#{invoice.id}</strong>
+                      </td>
+                      <td className="px-4 py-3">{invoice.customer_name}</td>
+                      <td className="px-4 py-3">₹{invoice.total.toFixed(2)}</td>
+                      <td className="px-4 py-3">
+                        <span className={`badge ${getStatusBadge(invoice.status)}`}>{invoice.status}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        {new Date(invoice.created_at).toLocaleDateString()}
+                      </td>
+                      <td className="px-4 py-3">
+                        {invoice.due_date ? new Date(invoice.due_date).toLocaleDateString() : 'No due date'}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <div className="btn-group">
+                          <button className="btn btn-sm btn-outline-primary" title="View Details" onClick={() => openDetailsModal(invoice)}>
+                            <FaEye />
+                          </button>
+                          <button className="btn btn-sm btn-outline-secondary" title="Edit Invoice" onClick={() => openModal(invoice)}>
+                            <FaEdit />
+                          </button>
+                          <button className="btn btn-sm btn-outline-success" title="Manage Payments" onClick={() => openPaymentsModal(invoice)}>
+                            <FaMoneyBillWave />
+                          </button>
+                          <button className="btn btn-sm btn-outline-danger" title="Delete Invoice" onClick={() => handleDeleteInvoice(invoice.id)}>
+                            <FaTrash />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        // Card View
+        <div className="row">
+          {filteredInvoices.map((invoice) => (
+            <div key={invoice.id} className="col-md-6 col-lg-4 mb-4">
+              <div className="card shadow-sm h-100">
+                <div className="card-body">
+                  <div className="d-flex justify-content-between align-items-start mb-3">
+                    <h6 className="card-title mb-0">Invoice #{invoice.id}</h6>
+                    <span className={`badge ${getStatusBadge(invoice.status)}`}>{invoice.status}</span>
+                  </div>
+                  <h5 className="text-primary mb-2">₹{invoice.total.toFixed(2)}</h5>
+                  <p className="card-text mb-2">
+                    <strong>Customer:</strong> {invoice.customer_name}
+                  </p>
+                  <p className="card-text text-muted small mb-3">
+                    <strong>Created:</strong> {new Date(invoice.created_at).toLocaleDateString()}<br />
+                    <strong>Due:</strong> {invoice.due_date ? new Date(invoice.due_date).toLocaleDateString() : 'No due date'}
+                  </p>
+                  <div className="d-flex gap-2">
+                    <button className="btn btn-sm btn-outline-primary flex-fill" onClick={() => openDetailsModal(invoice)}>
+                      <FaEye className="me-1" />
+                      View
+                    </button>
+                    <button className="btn btn-sm btn-outline-success" onClick={() => openPaymentsModal(invoice)}>
+                      <FaMoneyBillWave />
+                    </button>
+                    <button className="btn btn-sm btn-outline-secondary" onClick={() => openModal(invoice)}>
+                      <FaEdit />
+                    </button>
+                    <button className="btn btn-sm btn-outline-danger" onClick={() => handleDeleteInvoice(invoice.id)}>
+                      <FaTrash />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <AddInvoiceModal
+        isOpen={isModalOpen}
+        onClose={closeModal}
+        onSave={handleSaveInvoice}
+        invoice={selectedInvoice}
+      />
+
+      <PaymentsModal 
+        isOpen={isPaymentsModalOpen}
+        onClose={closePaymentsModal}
+        invoice={selectedInvoice}
+      />
+
+      <InvoiceDetailsModal
+        isOpen={isDetailsModalOpen}
+        onClose={closeDetailsModal}
+        invoice={selectedInvoice}
+        payments={selectedInvoicePayments}
+      />
+
+      <MessageTemplateModal
+        isOpen={isTemplateModalOpen}
+        onClose={() => setIsTemplateModalOpen(false)}
+        onSave={() => {
+          // Template saved, refresh might be needed for future features
+          toast.success('Template settings updated');
+        }}
+      />
+    </div>
+  );
+};
+
+export default InvoicesPage;
